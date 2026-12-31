@@ -1,10 +1,15 @@
 pub mod layout;
 pub mod app;
-mod renderer;
+pub mod renderer;
+pub mod widgets;
 
+use std::any::Any;
 use crate::layout::{Axis, AxisAligned, Layout, FixedConstraint, Position, SizingConstraint, LengthConstraint, Padding, Align, Alignment, Margin};
 use std::collections::VecDeque;
 use std::fmt::Debug;
+use crate::renderer::primitives::Primitive;
+use crate::renderer::primitives::base::Base;
+use crate::renderer::Renderer;
 
 #[macro_export]
 macro_rules! length {
@@ -25,7 +30,7 @@ macro_rules! length {
     (@inner) => {$crate::layout::FixedConstraint::FitContent};
 }
 
-pub trait Element{
+pub trait Element : Any + Debug {
     fn layout(&self) -> Layout;
     fn layout_mut(&mut self) -> &mut Layout;
     fn dimensions(&self) -> &Dimensions;
@@ -33,6 +38,8 @@ pub trait Element{
 
     fn position(&self) -> &Position;
     fn position_mut(&mut self) -> &mut Position;
+
+    fn primitives(&self, renderer: &Renderer) -> Vec<Box<dyn Primitive>>;
 
     fn position_along(&self, axis: Axis) -> f32 {
         match axis {
@@ -116,19 +123,34 @@ pub trait Element{
             Axis::Vertical => self.min_height_mut(),
         }
     }
-    
+
     fn additional_length(&self, axis: Axis) -> f32 {
         let (start, end) = self.layout().padding.along(axis);
         start + end
     }
-    
+
     fn flows_along(&self, axis: Axis) -> bool {
         self.layout().direction == axis
     }
 }
 
+pub trait IntoElement {
+    fn into_element(self) -> impl Element;
+}
+
+pub trait FromElement {
+    fn from_element(element: &impl Element, renderer: &Renderer) -> Self;
+}
+
+impl <T> IntoElement for T where T: Element {
+    fn into_element(self) -> impl Element {
+        self
+    }
+}
+
+
 pub struct ElementBuilder<T> {
-    element: T,
+    pub element: T,
 }
 
 impl <T> ElementBuilder<T> where T: Element {
@@ -257,104 +279,35 @@ impl <T> ElementBuilder<T> where T: Element {
     }
 }
 
+impl <T> IntoElement for ElementBuilder<T> where T: Element {
+    fn into_element(self) -> impl Element {
+        self.element
+    }
+}
+
 impl ElementBuilder<Container> {
     pub fn gap(mut self, gap: f32) -> Self {
         self.element.child_gap = gap;
         self
     }
 
-    pub fn content(mut self, content: Vec<UINode>) -> Self {
-        self.element.children = content;
+    pub fn content(mut self, content: Vec<impl IntoElement>) -> Self {
+        self.element.children = content
+            .into_iter()
+            .map(|c| Box::new(c.into_element()) as Box<dyn Element>)
+            .collect();
         self
     }
 
-    pub fn child(mut self, child: impl Into<UINode>) -> Self {
+    pub fn child(mut self, child: impl IntoElement) -> Self {
         self.element.add(child);
         self
-    }
-}
-
-impl <T> Into<UINode>  for ElementBuilder<T> where T: Into<UINode> {
-    fn into(self) -> UINode {
-        self.element.into()
     }
 }
 
 pub fn container() -> ElementBuilder<Container> {
     ElementBuilder {
         element: Container::new(),
-    }
-}
-
-pub fn widget() -> ElementBuilder<Widget> {
-    ElementBuilder {
-        element: Widget::new(),
-    }
-}
-
-
-#[derive(Debug, Clone)]
-pub enum UINode {
-    Widget(Widget),
-    Container(Container)
-}
-
-impl Element for UINode {
-    fn layout(&self) -> Layout {
-        match self {
-            UINode::Widget(w) => w.layout(),
-            UINode::Container(c) => c.layout()
-        }
-    }
-
-    fn layout_mut(&mut self) -> &mut Layout {
-        match self {
-            UINode::Widget(w) => w.layout_mut(),
-            UINode::Container(c) => c.layout_mut()
-        }
-    }
-
-
-    fn dimensions(&self) -> &Dimensions {
-        match self {
-            UINode::Widget(w) => w.dimensions(),
-            UINode::Container(c) => c.dimensions()
-        }
-    }
-
-    fn dimensions_mut(&mut self) -> &mut Dimensions {
-        match self {
-            UINode::Widget(w) => w.dimensions_mut(),
-            UINode::Container(c) => c.dimensions_mut()
-        }
-    }
-
-    fn position(&self) -> &Position {
-        match self {
-            UINode::Widget(w) => w.position(),
-            UINode::Container(c) => c.position()
-        }
-    }
-
-    fn position_mut(&mut self) -> &mut Position {
-        match self {
-            UINode::Widget(w) => w.position_mut(),
-            UINode::Container(c) => c.position_mut()
-        }
-    }
-
-    fn color(&self) -> [f32; 4] {
-        match self {
-            UINode::Widget(w) => w.color(),
-            UINode::Container(c) => c.color()
-        }
-    }
-
-    fn color_mut(&mut self) -> &mut [f32; 4] {
-        match self {
-            UINode::Widget(w) => w.color_mut(),
-            UINode::Container(c) => c.color_mut()
-        }
     }
 }
 
@@ -382,26 +335,27 @@ impl From<(f32, f32)> for Dimensions {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Widget {
+
+#[derive(Debug)]
+pub struct Container {
     layout: Layout,
     dimensions: Dimensions,
     position: Position,
     color: [f32; 4],
+    pub child_gap: f32,
+    children: Vec<Box<dyn Element>>,
 }
 
-impl Widget {
-    pub(crate) fn new() -> Self {
-        Self {
-            layout: Default::default(),
-            dimensions: Default::default(),
-            position: Default::default(),
-            color: [0.0, 0.0, 0.0, 0.0],
-        }
-    }
+pub struct ContainerInfo {
+    pub layout: Layout,
+    pub dimensions: Dimensions,
+    pub position: Position,
+    pub color: [f32; 4],
+    pub child_gap: f32,
 }
 
-impl Element for Widget {
+
+impl Element for Container {
     fn layout(&self) -> Layout {
         self.layout
     }
@@ -422,43 +376,17 @@ impl Element for Widget {
     fn position(&self) -> &Position { &self.position }
     fn position_mut(&mut self) -> &mut Position { &mut self.position }
 
-    fn color(&self) -> [f32; 4] { self.color }
-
-    fn color_mut(&mut self) -> &mut [f32; 4] { &mut self.color }
-}
-
-
-#[derive(Debug, Clone)]
-pub struct Container {
-    layout: Layout,
-    dimensions: Dimensions,
-    position: Position,
-    color: [f32; 4],
-    pub child_gap: f32,
-    children: Vec<UINode>,
-}
-
-
-impl Element for Container {
-    fn layout(&self) -> layout::Layout {
-        self.layout
+    fn primitives(&self, renderer: &Renderer) -> Vec<Box<dyn Primitive>> {
+        let mut vec: Vec<Box<dyn Primitive>> = vec![Box::new(Base::from_element(self, renderer))];
+        let mut children_primitives = self.children.iter()
+            .flat_map(|child| child.primitives(renderer))
+            .collect::<Vec<_>>();
+        
+        vec.append(&mut children_primitives);
+        
+        vec
     }
 
-    fn layout_mut(&mut self) -> &mut Layout {
-        &mut self.layout
-    }
-
-
-    fn dimensions(&self) -> &Dimensions {
-        &self.dimensions
-    }
-
-    fn dimensions_mut(&mut self) -> &mut Dimensions {
-        &mut self.dimensions
-    }
-
-    fn position(&self) -> &Position { &self.position }
-    fn position_mut(&mut self) -> &mut Position { &mut self.position }
 
     fn color(&self) -> [f32; 4] { self.color }
     fn color_mut(&mut self) -> &mut [f32; 4] { &mut self.color }
@@ -477,22 +405,24 @@ impl Container {
         }
     }
 
-    pub(crate) fn add(&mut self, child: impl Into<UINode>) {
-        self.children.push(child.into());
+    pub(crate) fn add(&mut self, child: impl IntoElement) {
+        self.children.push(Box::new(child.into_element()));
     }
 
-    pub(crate) fn children(&self) -> Vec<&UINode> {
+    pub(crate) fn children(&self) -> Vec<&dyn Element> {
         self.children.iter()
+            .map(|child| child.as_ref())
             .collect()
     }
 
-    pub(crate) fn children_mut(&mut self) -> Vec<&mut UINode> {
+    pub(crate) fn children_mut(&mut self) -> Vec<&mut dyn Element> {
         self.children.iter_mut()
+            .map(|child| child.as_mut())
             .collect()
     }
 
 
-    pub(crate) fn traverse_children<T: Copy>(&self, initial_value: T, mut cb: impl FnMut(T, &Container, &UINode) -> T) {
+    pub(crate) fn breadth_first_traversal<T: Copy>(&self, initial_value: T, mut cb: impl FnMut(T, &Container, &dyn Element) -> T) {
         let mut stack = VecDeque::new();
         stack.push_back(self);
         let mut acc = initial_value;
@@ -500,46 +430,41 @@ impl Container {
         while let Some(container) = stack.pop_front() {
             for child in container.children() {
                 acc = cb(acc, container, child);
-                match child {
-                    UINode::Container(c) => stack.push_back(c),
-                    _ => {}
+                
+                if let Some(c) = <dyn Any>::downcast_ref::<Container>(child) {
+                    stack.push_back(c);
                 }
             }
             acc = initial_value;
         }
     }
 
-    pub(crate) fn traverse_children_mut<T: Copy>(&mut self, initial_value: T, mut cb: impl FnMut(T, &Container, &mut UINode) -> T) {
+    pub(crate) fn breadth_first_traversal_mut<T: Copy, ParentCtx>(&mut self, mut parent_cb: impl FnMut(&Container) -> ParentCtx , initial_value: T, mut cb: impl FnMut(T, &ParentCtx, &mut dyn Element) -> T) {
         let mut stack = VecDeque::new();
         stack.push_back(self);
         let mut acc = initial_value;
 
         while let Some(container) = stack.pop_front() {
-            let clone = container.clone();
+            let ctx = parent_cb(container);
+
             for child in container.children_mut() {
-                acc = cb(acc, &clone, child);
-                match child {
-                    UINode::Container(c) => stack.push_back(c),
-                    _ => {}
+                acc = cb(acc, &ctx, child);
+                
+                if let Some(c) = <dyn Any>::downcast_mut::<Container>(child) {
+                    stack.push_back(c);
                 }
             }
+
             acc = initial_value;
         }
     }
 }
 
-impl Into<UINode> for Widget {
-    fn into(self) -> UINode { UINode::Widget(self) }
-}
-
-impl Into<UINode> for Container {
-    fn into(self) -> UINode { UINode::Container(self) }
-}
 
 
-#[derive(Debug, Clone)]
-pub struct UITree{
-    root: UINode,
+#[derive(Debug)]
+pub struct UITree {
+    root: Container,
 }
 
 impl UITree {
@@ -564,21 +489,15 @@ impl UITree {
         }
     }
 
-    pub fn add(&mut self, node: impl Into<UINode>) {
-        self.root_mut().add(node.into());
+    pub fn add(&mut self, node: impl IntoElement) {
+        self.root_mut().add(node);
     }
 
     pub fn root(&self) -> &Container {
-        match &self.root {
-            UINode::Container(c) => c,
-            _ => panic!("Expected a container in tree root"),
-        }
+        &self.root
     }
 
     pub fn root_mut(&mut self) -> &mut Container {
-        match &mut self.root {
-            UINode::Container(c) => c,
-            _ => panic!("Expected a container in tree root"),
-        }
+        &mut self.root
     }
 }

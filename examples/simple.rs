@@ -1,16 +1,18 @@
-use rui::{UINode, container, length, widget};
-use rui::app::{run, Component, Message};
+use rui::{container, length, IntoElement};
+use rui::app::{View, Message, App};
 use rui::layout::Align;
+use rui::renderer::primitives::base::Base;
+use rui::widgets::widget;
 
 #[derive(Debug, Default)]
 struct MyComp;
 
-impl Component for MyComp {
+impl View for MyComp {
     fn update(&mut self, message: &dyn Message) {
         todo!()
     }
 
-    fn view(&self) -> UINode {
+    fn view(&self) -> impl IntoElement {
         container()
             .width(length!(100%))
             .height(length!(50%))
@@ -20,30 +22,29 @@ impl Component for MyComp {
             .vertical_alignment(Align::Center)
             .content(vec![
                 // White square
-                widget()
+                widget::<Base>()
                     .width(length!( 100))
                     .height(length!(50%))
                     .color([1.0, 1.0, 1.0, 1.0])
-                    .margin_left(20.0)
-                    .into(),
+                    .margin_left(20.0),
 
                 // Black square
-                widget()
+                widget::<Base>()
                     .width(length!(max(100%)))
                     .height(length!(min(100) max(100%)))
-                    .color([0.0, 0.0, 0.0, 1.0]).into(),
+                    .color([0.0, 0.0, 0.0, 1.0]),
 
                 // Blue square
-                widget()
+                widget::<Base>()
                     .width(length!(100))
                     .height(length!(100))
-                    .color([0.0, 0.0, 1.0, 1.0]).into()
+                    .color([0.0, 0.0, 1.0, 1.0])
             ])
-            .into()
     }
 }
 
 fn main() -> anyhow::Result<()> {
     let comp = MyComp::default();
-    run(comp)
+    App::new(comp)
+        .run()
 }

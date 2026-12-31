@@ -1,6 +1,15 @@
+pub mod primitives;
+pub mod pipeline;
+
+use std::any::TypeId;
+use std::collections::HashMap;
 use std::sync::Arc;
+use wgpu::{ShaderModule, ShaderSource};
 use wgpu::util::DeviceExt;
 use winit::window::Window;
+use crate::renderer::pipeline::PipelineFactory;
+use crate::renderer::primitives::{Primitive};
+use crate::renderer::primitives::base::BasePipeline;
 
 #[derive(Debug)]
 pub struct Renderer {
@@ -9,35 +18,8 @@ pub struct Renderer {
     pub queue: wgpu::Queue,
     pub config: wgpu::SurfaceConfiguration,
     pub is_surface_configured: bool,
-    quad_pipeline: wgpu::RenderPipeline,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct VertexData {
-    position: [f32; 3],
-    color: [f32; 4],
-}
-
-impl VertexData {
-    fn buffer_layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x3,
-                    offset: 0,
-                    shader_location: 0
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: 0 + size_of::<[f32;3]>() as wgpu::BufferAddress,
-                    shader_location: 1
-                }
-            ],
-        }
-    }
+    shaders: HashMap<String, ShaderModule>,
+    pipelines: HashMap<TypeId, wgpu::RenderPipeline>,
 }
 
 impl Renderer {
@@ -88,20 +70,26 @@ impl Renderer {
             desired_maximum_frame_latency: 2,
             color_space: wgpu::SurfaceColorSpace::Auto
         };
-
-        let box_pipeline = Self::create_quad_pipeline(&device, config.format);
-
-        Ok(Self {
+        
+        let mut renderer = Self {
             surface,
             config,
             device,
             queue,
-            quad_pipeline: box_pipeline,
+            shaders: Default::default(),
+            pipelines: Default::default(),
             is_surface_configured: false,
-        })
+        };
+        
+        renderer.add_pipeline::<BasePipeline>(
+            "base_shader",
+            ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        );
+
+        Ok(renderer)
     }
 
-    pub fn begin(&self, callback: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::SurfaceTexture)) {
+    pub(crate) fn begin(&self, callback: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::SurfaceTexture)) {
         let output = if let Some(output) = self.output() {
             output
         } else {return;};
@@ -116,7 +104,7 @@ impl Renderer {
         self.queue.present(output);
     }
 
-    pub fn begin_render_pass(&self, label: impl AsRef<str>, output: &wgpu::SurfaceTexture, encoder: &mut wgpu::CommandEncoder, callback: impl FnOnce(&mut wgpu::RenderPass)) {
+    pub(crate) fn begin_render_pass(&self, label: impl AsRef<str>, output: &wgpu::SurfaceTexture, encoder: &mut wgpu::CommandEncoder, callback: impl FnOnce(&mut wgpu::RenderPass)) {
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label.as_ref()),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -141,61 +129,36 @@ impl Renderer {
 
         callback(&mut render_pass);
     }
+    
 
-    pub fn draw_quad(&self, pos: (f32, f32), size: (f32, f32), color: [f32; 4], render_pass: &mut wgpu::RenderPass) {
-        //0     3
-        //
-        //1     2
-
-        let origin = (-1.0, 1.0);// top left
-        let (width, height) = self.relative_to_screen(size);
-        let (x, y) = self.relative_to_screen(pos);
-
-        let pos: (f32, f32) = (origin.0 + x, origin.1 - y);
-
-        let vertices: &[VertexData] = &[
-            //v0
-            VertexData {
-                position: [pos.0, pos.1, 0.0],
-                color,
-            },
-            //v1
-            VertexData {
-                position: [pos.0, pos.1 - height, 0.0],
-                color,
-            },
-            //v2
-            VertexData {
-                position: [pos.0 + width, pos.1 - height, 0.0],
-                color,
-            },
-            // v3
-            VertexData {
-                position: [pos.0 + width, pos.1, 0.0],
-                color,
-            }
-        ];
-
-        let vertex_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Box Vertex Buffer"),
-            usage: wgpu::BufferUsages::VERTEX,
-            contents: &bytemuck::cast_slice(vertices),
+    pub fn add_pipeline<F: PipelineFactory<Primitive=impl Primitive + 'static>>(&mut self, shader_label: &str, shader_source: ShaderSource) {
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(shader_label),
+            source: shader_source
         });
+        
+        self.pipelines.insert(TypeId::of::<F::Primitive>(), F::create(&self, self.config.format, &module));
+        self.shaders.insert(shader_label.to_string(), module);
+    }
 
-        let indices: &[u16] = &[
-            0, 1, 2,
-            2, 3, 0,
-        ];
-        let index_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Box Index Buffer"),
-            usage: wgpu::BufferUsages::INDEX,
-            contents: &bytemuck::cast_slice(indices)
-        });
-
-        render_pass.set_pipeline(&self.quad_pipeline);
-        render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-        render_pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-        render_pass.draw_indexed(0..indices.len() as u32, 0, 0..1);
+    pub fn get_pipeline<P: Primitive + 'static>(&self) -> Option<&wgpu::RenderPipeline> {
+        self.pipelines.get(&TypeId::of::<P>())
+    }
+    
+    pub fn create_buffer<T: bytemuck::Pod>(&self, label: &str, usage: wgpu::BufferUsages, contents: &[T]) -> wgpu::Buffer {
+        self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            usage,
+            contents: bytemuck::cast_slice(contents),
+        })
+    }
+    
+    pub fn create_pipeline_layout(&self, descriptor: &wgpu::PipelineLayoutDescriptor) -> wgpu::PipelineLayout {
+        self.device.create_pipeline_layout(descriptor)
+    }
+    
+    pub fn create_pipeline(&self, descriptor: &wgpu::RenderPipelineDescriptor) -> wgpu::RenderPipeline {
+        self.device.create_render_pipeline(descriptor)
     }
 
     pub fn output(&self) -> Option<wgpu::SurfaceTexture> {
@@ -216,60 +179,5 @@ impl Renderer {
     pub fn relative_to_screen(&self, pos: (f32, f32)) -> (f32, f32) {
         let pixel_unit = (2.0 / self.config.width as f32, 2.0 / self.config.height as f32);
         (pixel_unit.0 * pos.0, pixel_unit.1 * pos.1)
-    }
-
-    fn create_quad_pipeline(device: &wgpu::Device, texture_format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
-        });
-
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Box Pipeline Layout"),
-            immediate_size: 0,
-            bind_group_layouts: &[]
-        });
-
-        let buffer_layout = VertexData::buffer_layout();
-
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Box Render Pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[
-                    Some(buffer_layout),
-                ],
-                compilation_options: wgpu::PipelineCompilationOptions::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: texture_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default()
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false
-            },
-            multiview_mask: None,
-            cache: None
-        })
     }
 }

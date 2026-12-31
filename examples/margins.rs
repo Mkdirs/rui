@@ -1,16 +1,17 @@
-use rui::app::{run, Component, Message};
-use rui::{container, UINode, widget, length};
-use rui::layout::Align;
+use rui::app::{View, Message, App};
+use rui::{container, length, IntoElement};
+use rui::renderer::primitives::base::Base;
+use rui::widgets::widget;
 
 #[derive(Debug)]
 struct Comp;
 
-impl Component for Comp {
+impl View for Comp {
     fn update(&mut self, message: &dyn Message) {
         todo!()
     }
 
-    fn view(&self) -> UINode {
+    fn view(&self) -> impl IntoElement {
         container()
             .width(length!(50%))
             .height(length!(100%))
@@ -18,32 +19,29 @@ impl Component for Comp {
             .column()
             .padding(10.0)
             .content(vec![
-                widget()
+                widget::<Base>()
                     .width(length!(100%))
                     .height(length!(100))
-                    .color([1.0, 0.0, 0.0, 1.0])
-                    .into(),
+                    .color([1.0, 0.0, 0.0, 1.0]),
 
-                widget()
+                widget::<Base>()
                     .width(length!(100%))
                     .height(length!(100))
                     .color([0.0, 1.0, 0.0, 1.0])
                     .margin_top(5.0)
                     .margin_bottom(10.0)
                     .margin_left(10.0)
-                    .margin_right(-10.0)
-                    .into(),
+                    .margin_right(-10.0),
 
-                widget()
+                widget::<Base>()
                     .width(length!(100%))
                     .height(length!(100))
                     .color([0.0, 0.0, 1.0, 1.0])
-                    .into()
             ])
-            .into()
     }
 }
 
 fn main() -> anyhow::Result<()> {
-    run(Comp)
+    App::new(Comp)
+        .run()
 }

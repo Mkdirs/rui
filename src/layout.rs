@@ -1,4 +1,6 @@
-use crate::{Container, Element, UINode, UITree};
+use std::any::Any;
+use std::rc::Rc;
+use crate::{Container, Element, UITree};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Layout {
@@ -7,6 +9,12 @@ pub struct Layout {
     pub alignment: Alignment,
     pub padding: Padding,
     pub margin: Margin,
+}
+
+impl Layout {
+    pub fn flows_along(&self, axis: Axis) -> bool {
+        self.direction == axis
+    }
 }
 
 
@@ -176,13 +184,13 @@ pub fn layout(tree: &mut UITree){
 }
 
 
-fn apply_first_sizing_pass(parent_inner_length: f32, node: &mut UINode, axis: Axis) {
+fn apply_first_sizing_pass(parent_inner_length: f32, node: &mut dyn Element, axis: Axis) {
     apply_length(parent_inner_length, node, axis);
 
-    if let UINode::Container(container) = node {
+    if let Some(container) = (node as &mut dyn Any).downcast_mut::<Container>() {
         // set children size first
         let container_inner_length = container.length_along(axis) - container.additional_length(axis);
-        for child in &mut container.children {
+        for child in container.children_mut() {
             apply_first_sizing_pass(container_inner_length, child, axis);
         }
 
@@ -190,11 +198,11 @@ fn apply_first_sizing_pass(parent_inner_length: f32, node: &mut UINode, axis: Ax
     }
 }
 
-fn calculate_length(parent_inner_length: f32, node: &UINode, constraint: FixedConstraint, axis: Axis) -> f32 {
+fn calculate_length(parent_inner_length: f32, node: &dyn Element, constraint: FixedConstraint, axis: Axis) -> f32 {
     match constraint {
         FixedConstraint::Real(length) => length.max(0f32) + node.additional_length(axis),
 
-        FixedConstraint::FitContent if let UINode::Container(container) = node =>
+        FixedConstraint::FitContent if let Some(container) = (node as &dyn Any).downcast_ref::<Container>() =>
             fit_length(container, axis),
 
         FixedConstraint::FitContent => node.additional_length(axis),
@@ -204,7 +212,7 @@ fn calculate_length(parent_inner_length: f32, node: &UINode, constraint: FixedCo
     }
 }
 
-fn apply_length(parent_inner_length: f32, node: &mut UINode, axis: Axis) {
+fn apply_length(parent_inner_length: f32, node: &mut dyn Element, axis: Axis) {
     match node.layout().sizing.along(axis) {
         LengthConstraint::Fixed(fixed) => {
             let length = calculate_length(parent_inner_length, node, fixed, axis);
@@ -237,9 +245,8 @@ fn flex_constraint_children_length(parent: &mut Container, axis: Axis) {
     flex_constraint_shrink_children_length(parent, axis);
 
     for child in parent.children_mut() {
-        match child {
-            UINode::Container(c) => flex_constraint_children_length(c, axis),
-            _ => {}
+        if let Some(container) = (child as &mut dyn Any).downcast_mut::<Container>() {
+            flex_constraint_children_length(container, axis);
         }
     }
 }
@@ -368,47 +375,71 @@ fn flex_constraint_shrink_children_length(parent: &mut Container, axis: Axis) {
 }
 
 fn position(parent: &mut Container) {
-    parent.traverse_children_mut(0f32, |accumulated_child_offset, parent, child| {
-        let parent_direction = parent.layout.direction;
-        let origin = parent.position;
-        let (margin_start_along_flow, margin_end_along_flow) = child.layout().margin
-            .along(parent_direction);
-        let (margin_start_across_flow, margin_end_across_flow) = child.layout().margin
-            .along(parent_direction.across());
 
-        // when margin is along the parent container
-        // it only offset the child position
-        *child.position_along_mut(parent_direction) = origin.along(parent_direction)
-            + accumulated_child_offset
-            + margin_start_along_flow;
+    struct ParentCtx {
+        layout: Layout,
+        position: Position,
+        child_gap: f32,
+        available_length_h: f32,
+        available_length_v: f32
+    }
 
-        // when margin is not along the parent container
-        // it changes the child length
-        // margin ignore the element's min length
-        *child.length_along_mut(parent_direction.across()) -= margin_start_across_flow + margin_end_across_flow;
+    parent.breadth_first_traversal_mut(
+        |parent| {
+            ParentCtx {
+                layout: parent.layout,
+                position: parent.position,
+                child_gap: parent.child_gap,
+                available_length_h: available_length(parent, Axis::Horizontal),
+                available_length_v: available_length(parent, Axis::Vertical)
+            }
+        },
+        0f32,
+        |accumulated_child_offset, parent, child| {
+            let parent_direction = parent.layout.direction;
+            let origin = parent.position;
+            let (margin_start_along_flow, margin_end_along_flow) = child.layout().margin
+                .along(parent_direction);
+            let (margin_start_across_flow, margin_end_across_flow) = child.layout().margin
+                .along(parent_direction.across());
 
-        *child.position_along_mut(parent_direction.across()) =
-            origin.along(parent_direction.across()) + margin_start_across_flow;
+            // when margin is along the parent container
+            // it only offset the child position
+            *child.position_along_mut(parent_direction) = origin.along(parent_direction)
+                + accumulated_child_offset
+                + margin_start_along_flow;
 
-        for axis in [Axis::Horizontal, Axis::Vertical] {
-            let available_length = available_length(parent, axis) - if parent.flows_along(axis) {
-                0.0
-            } else { child.length_along(axis) };
+            // when margin is not along the parent container
+            // it changes the child length
+            // margin ignore the element's min length
+            *child.length_along_mut(parent_direction.across()) -= margin_start_across_flow + margin_end_across_flow;
 
-            let (padding_start, _) = parent.layout.padding.along(axis);
+            *child.position_along_mut(parent_direction.across()) =
+                origin.along(parent_direction.across()) + margin_start_across_flow;
 
-            *child.position_along_mut(axis) += match parent.layout.alignment.along(axis) {
-                Align::Start => padding_start,
-                Align::Center =>  padding_start + (available_length / 2.0) ,
-                Align::End => padding_start + available_length,
-            };
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                let available_length = match axis {
+                    Axis::Horizontal => parent.available_length_h,
+                    Axis::Vertical => parent.available_length_v
+                } - if parent.layout.flows_along(axis) {
+                    0.0
+                } else { child.length_along(axis) };
+
+                let (padding_start, _) = parent.layout.padding.along(axis);
+
+                *child.position_along_mut(axis) += match parent.layout.alignment.along(axis) {
+                    Align::Start => padding_start,
+                    Align::Center =>  padding_start + (available_length / 2.0) ,
+                    Align::End => padding_start + available_length,
+                };
+            }
+
+            accumulated_child_offset + child.length_along(parent_direction)
+                + parent.child_gap
+                + margin_start_along_flow
+                + margin_end_along_flow
         }
-
-        accumulated_child_offset + child.length_along(parent_direction)
-            + parent.child_gap
-            + margin_start_along_flow
-            + margin_end_along_flow
-    });
+    );
 }
 
 fn available_length(parent: &Container, axis: Axis) -> f32 {
@@ -438,8 +469,10 @@ fn fit_length(parent: &Container, axis: Axis) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use crate::{widget, Element, UITree, Widget, length};
-    use crate::layout::{apply_first_sizing_pass, Layout, FixedConstraint, SizingConstraint, Padding, layout, flex_constraint_grow_children_length, Axis, LengthConstraint};
+    use crate::{Element, UITree, length};
+    use crate::layout::{apply_first_sizing_pass, FixedConstraint, SizingConstraint, Padding, layout, flex_constraint_grow_children_length, Axis, LengthConstraint};
+    use crate::renderer::primitives::base::Base;
+    use crate::widgets::widget;
 
     #[test]
     fn container_height_should_take_content_max_height_when_direction_is_left_to_right() {
@@ -448,14 +481,14 @@ mod tests {
         tree.root.layout_mut().direction = Axis::Horizontal;
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .row()
                 .width(length!(200))
                 .height(length!(100))
         );
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .row()
                 .width(length!(400))
                 .height(length!(200))
@@ -472,14 +505,14 @@ mod tests {
         tree.root.layout_mut().direction = Axis::Vertical;
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .row()
                 .width(length!(200))
                 .height(length!(100))
         );
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .row()
                 .width(length!(400))
                 .height(length!(200))
@@ -523,7 +556,7 @@ mod tests {
         }
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .row()
                 .width(length!(50%))
                 .height(length!(200))
@@ -546,7 +579,7 @@ mod tests {
         }
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .width(length!(80%))
                 .height(length!(60%))
         );
@@ -562,7 +595,7 @@ mod tests {
         let mut tree = UITree::with_dimensions(500.0, 250.0);
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .width(length!(min() pref() max(f32::MAX)))
                 .height(length!(min() pref() max(f32::MAX)))
         );
@@ -583,7 +616,7 @@ mod tests {
         let mut tree = UITree::with_dimensions(500.0, 250.0);
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .width(length!(200))
                 .height(length!(min() pref() max(125)))
         );
@@ -613,19 +646,19 @@ mod tests {
         tree.root_mut().child_gap = 10.0;
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .width(length!(25))
                 .height(length!(25))
         );
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .width(length!(min() pref() max(f32::MAX)))
                 .height(length!(min() pref() max(f32::MAX)))
         );
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .width(length!(25))
                 .height(length!(25))
         );
@@ -666,19 +699,19 @@ mod tests {
         tree.root_mut().child_gap = 10.0;
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .width(length!(min() pref() max(f32::MAX)))
                 .height(length!(min() pref() max(f32::MAX)))
         );
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .width(length!(25))
                 .height(length!(25))
         );
 
         tree.add(
-            widget()
+            widget::<Base>()
                 .width(length!(min() pref() max(f32::MAX)))
                 .height(length!(min() pref() max(f32::MAX)))
         );

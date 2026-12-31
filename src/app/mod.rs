@@ -1,14 +1,16 @@
 use std::any::Any;
 use std::fmt::Debug;
-use crate::{Element, UINode, UITree};
+use crate::{Element, IntoElement, UITree};
 use crate::layout::{layout, SizingConstraint, FixedConstraint, LengthConstraint};
 use crate::renderer::Renderer;
 use std::sync::Arc;
+use wgpu::hal::DynCommandEncoder;
 use winit::application::ApplicationHandler;
 use winit::event::{KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Window, WindowId};
+use crate::renderer::primitives::Primitive;
 
 pub trait Message: Any {}
 
@@ -16,41 +18,42 @@ impl dyn Message {
     pub fn as_any(&self) -> &dyn Any { self }
 }
 
-pub trait Component: Debug {
+pub trait View: Debug {
     fn update(&mut self, message: &dyn Message);
-    fn view(&self) -> UINode;
+    fn view(&self) -> impl IntoElement;
 }
 
 
 #[derive(Debug)]
-struct App<T> {
+pub struct App<T> {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     tree: UITree,
-    component: T,
+    view: T,
 }
 
-pub fn run<T>(component: T) -> anyhow::Result<()> where T:Component {
-    env_logger::init();
-    let event_loop = EventLoop::with_user_event()
-        .build()?;
-
-    let mut app = App::new(component);
-    event_loop.run_app(&mut app)?;
-
-    Ok(())
-}
-
-impl <T> App<T> where T: Component {
-    fn new(component: T) -> Self {
+impl <T> App<T> where T: View
+{
+    pub fn new(view: T) -> Self {
         let mut tree = UITree::new();
-        tree.root_mut().children = vec![component.view()];
+        tree.root_mut().children = vec![Box::new(view.view().into_element())];
         Self {
             window: None,
             renderer: None,
             tree,
-            component,
+            view,
         }
+    }
+
+    pub fn run(mut self) -> anyhow::Result<()>
+    {
+        env_logger::init();
+        let event_loop = EventLoop::with_user_event()
+            .build()?;
+        
+        event_loop.run_app(&mut self)?;
+
+        Ok(())
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -81,11 +84,11 @@ impl <T> App<T> where T: Component {
         let messages: Vec<&dyn Message> = vec![];
 
         for message in &messages {
-            self.component.update(*message);
+            self.view.update(*message);
         }
 
         if !messages.is_empty() {
-            self.tree.root_mut().children = vec![self.component.view()];
+            self.tree.root_mut().children = vec![Box::new(self.view.view().into_element())];
             layout(&mut self.tree);
         }
     }
@@ -95,16 +98,19 @@ impl <T> App<T> where T: Component {
         if let Some(renderer) = &self.renderer && renderer.is_surface_configured {
             renderer.begin(|encoder, output| {
                 renderer.begin_render_pass("Render Pass", output, encoder, |render_pass| {
-                    self.tree.root().traverse_children((), |_, _, node| {
-                        renderer.draw_quad((node.position().x, node.position().y), (node.width(), node.height()), node.color(), render_pass);
-                    });
+
+                    let primitives = self.tree.root().primitives(renderer);
+                    for primitive in primitives {
+                        primitive.render(renderer, render_pass);
+                    }
                 });
             });
         }
     }
 }
 
-impl <T> ApplicationHandler for App<T> where T: Component {
+impl <T> ApplicationHandler for App<T> where T: View
+{
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let window_attributes = Window::default_attributes();
 
