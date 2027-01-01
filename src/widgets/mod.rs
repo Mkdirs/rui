@@ -1,6 +1,6 @@
 use std::fmt::Debug;
 use std::marker::PhantomData;
-use crate::{Dimensions, Element, ElementBuilder, FromElement};
+use crate::{Dimensions, Element, ElementBuilder, FromElement, ImageHandle};
 use crate::layout::{Layout, Position};
 use crate::renderer::primitives::Primitive;
 use crate::renderer::Renderer;
@@ -11,6 +11,7 @@ pub struct Widget<T> {
     pub(crate)dimensions: Dimensions,
     pub(crate)position: Position,
     pub(crate)color: [f32; 4],
+    pub(crate) background_image: ImageHandle,
     primitive: T
 }
 
@@ -20,7 +21,8 @@ impl <T> Widget<T> where T: Primitive + FromElement + Default {
             layout: Default::default(),
             dimensions: Default::default(),
             position: Default::default(),
-            color: [0.0, 0.0, 0.0, 0.0],
+            color: [1.0; 4],
+            background_image: Default::default(),
             primitive: T::default(),
         }
     }
@@ -54,6 +56,14 @@ impl <T> Element for Widget<T> where T: Primitive + FromElement + 'static {
     fn color(&self) -> [f32; 4] { self.color }
 
     fn color_mut(&mut self) -> &mut [f32; 4] { &mut self.color }
+
+    fn background_image(&self) -> &ImageHandle {
+        &self.background_image
+    }
+
+    fn background_image_mut(&mut self) -> &mut ImageHandle {
+        &mut self.background_image
+    }
 }
 
 pub fn widget<T>() -> ElementBuilder<Widget<T>> where T: Primitive + FromElement + Default {

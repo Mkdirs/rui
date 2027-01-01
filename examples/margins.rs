@@ -1,17 +1,19 @@
-use rui::app::{View, Message, App};
-use rui::{container, length, IntoElement};
+use rui::app::{App};
+use rui::{container, length, IntoElement, ImageHandle};
+use rui::app::runtime::{Message, Runtime, View};
 use rui::renderer::primitives::base::Base;
 use rui::widgets::widget;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Comp;
 
+
 impl View for Comp {
-    fn update(&mut self, message: &dyn Message) {
+    fn update(&mut self, app: &mut App, message: &dyn Message) {
         todo!()
     }
 
-    fn view(&self) -> impl IntoElement {
+    fn view(&self, app: &App) -> impl IntoElement {
         container()
             .width(length!(50%))
             .height(length!(100%))
@@ -42,6 +44,6 @@ impl View for Comp {
 }
 
 fn main() -> anyhow::Result<()> {
-    App::new(Comp)
+    Runtime::new(Comp::default())
         .run()
 }

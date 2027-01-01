@@ -10,6 +10,7 @@ use std::fmt::Debug;
 use crate::renderer::primitives::Primitive;
 use crate::renderer::primitives::base::Base;
 use crate::renderer::Renderer;
+use crate::renderer::texture::TextureUVs;
 
 #[macro_export]
 macro_rules! length {
@@ -57,6 +58,9 @@ pub trait Element : Any + Debug {
 
     fn color(&self) ->[f32; 4];
     fn color_mut(&mut self) ->&mut [f32; 4];
+
+    fn background_image(&self) -> &ImageHandle;
+    fn background_image_mut(&mut self) -> &mut ImageHandle;
 
     fn width(&self) -> f32 { self.dimensions().width }
     fn set_width(&mut self, w: f32) { self.dimensions_mut().width = w; }
@@ -148,6 +152,13 @@ impl <T> IntoElement for T where T: Element {
     }
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct ImageHandle {
+    pub(crate) texture: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) uvs: TextureUVs,
+}
 
 pub struct ElementBuilder<T> {
     pub element: T,
@@ -277,6 +288,11 @@ impl <T> ElementBuilder<T> where T: Element {
         *self.element.color_mut() = color;
         self
     }
+
+    pub fn image(mut self, image: ImageHandle) -> Self {
+        *self.element.background_image_mut() = image;
+        self
+    }
 }
 
 impl <T> IntoElement for ElementBuilder<T> where T: Element {
@@ -342,6 +358,7 @@ pub struct Container {
     dimensions: Dimensions,
     position: Position,
     color: [f32; 4],
+    background_image: ImageHandle,
     pub child_gap: f32,
     children: Vec<Box<dyn Element>>,
 }
@@ -351,6 +368,7 @@ pub struct ContainerInfo {
     pub dimensions: Dimensions,
     pub position: Position,
     pub color: [f32; 4],
+    pub background_image: ImageHandle,
     pub child_gap: f32,
 }
 
@@ -390,6 +408,14 @@ impl Element for Container {
 
     fn color(&self) -> [f32; 4] { self.color }
     fn color_mut(&mut self) -> &mut [f32; 4] { &mut self.color }
+
+    fn background_image(&self) -> &ImageHandle {
+        &self.background_image
+    }
+
+    fn background_image_mut(&mut self) -> &mut ImageHandle {
+        &mut self.background_image
+    }
 }
 
 
@@ -399,8 +425,9 @@ impl Container {
             layout: Default::default(),
             dimensions: Default::default(),
             position: Default::default(),
-            color: Default::default(),
+            color: [1.0; 4],
             child_gap: 0.0,
+            background_image: Default::default(),
             children: Vec::new(),
         }
     }

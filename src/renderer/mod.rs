@@ -1,5 +1,6 @@
 pub mod primitives;
 pub mod pipeline;
+pub mod texture;
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -10,8 +11,8 @@ use winit::window::Window;
 use crate::renderer::pipeline::PipelineFactory;
 use crate::renderer::primitives::{Primitive};
 use crate::renderer::primitives::base::BasePipeline;
+use crate::renderer::texture::{Texture};
 
-#[derive(Debug)]
 pub struct Renderer {
     pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
@@ -20,9 +21,13 @@ pub struct Renderer {
     pub is_surface_configured: bool,
     shaders: HashMap<String, ShaderModule>,
     pipelines: HashMap<TypeId, wgpu::RenderPipeline>,
+    textures: HashMap<String, Texture>,
 }
 
 impl Renderer {
+    pub const BLANK_TEXTURE_ID:&str = "Blank";
+    pub const DEFAULT_TEXTURE_ATLAS_ID:&str = "TextureAtlas";
+    
     pub async fn new(window: Arc<Window>) -> anyhow::Result<Self> {
         let size = window.inner_size();
 
@@ -79,11 +84,19 @@ impl Renderer {
             shaders: Default::default(),
             pipelines: Default::default(),
             is_surface_configured: false,
+            textures: Default::default(),
         };
-        
-        renderer.add_pipeline::<BasePipeline>(
+
+        let atlas = Texture::new(&renderer.device, Self::DEFAULT_TEXTURE_ATLAS_ID, 2048, 2048);
+        let blank = Texture::new(&renderer.device, Self::BLANK_TEXTURE_ID, 1, 1);
+        blank.write(&renderer.queue, &[255;4]);
+
+        renderer.add_texture(Self::DEFAULT_TEXTURE_ATLAS_ID, atlas);
+        renderer.add_texture(Self::BLANK_TEXTURE_ID, blank);
+
+        renderer.register_pipeline::<BasePipeline>(
             "base_shader",
-            ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+            ShaderSource::Wgsl(include_str!("../renderer/shader.wgsl").into()),
         );
 
         Ok(renderer)
@@ -129,17 +142,47 @@ impl Renderer {
 
         callback(&mut render_pass);
     }
-    
 
-    pub fn add_pipeline<F: PipelineFactory<Primitive=impl Primitive + 'static>>(&mut self, shader_label: &str, shader_source: ShaderSource) {
+    pub fn add_texture(&mut self, id: impl Into<String>, texture: Texture) {
+        self.textures.insert(id.into(), texture);
+    }
+
+    pub fn get_texture(&self, id: &str) -> Option<&Texture> {
+        self.textures.get(id)
+    }
+
+    pub fn get_texture_mut(&mut self, id: &str) -> Option<&mut Texture> {
+        self.textures.get_mut(id)
+    }
+    
+    pub fn get_blank_texture(&self) -> &Texture {
+        self.get_texture(Self::BLANK_TEXTURE_ID).unwrap()
+    }
+
+    pub fn get_blank_texture_mut(&mut self) -> &mut Texture {
+        self.get_texture_mut(Self::BLANK_TEXTURE_ID).unwrap()
+    }
+    
+    pub fn get_default_texture_atlas(&self) -> &Texture {
+        self.get_texture(Self::DEFAULT_TEXTURE_ATLAS_ID).unwrap()
+    }
+
+    pub fn get_default_texture_atlas_mut(&mut self) -> &mut Texture {
+        self.get_texture_mut(Self::DEFAULT_TEXTURE_ATLAS_ID).unwrap()
+    }
+
+    pub fn register_pipeline<F: PipelineFactory<Primitive=impl Primitive + 'static>>(&mut self, shader_label: &str, shader_source: ShaderSource) {
         let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(shader_label),
             source: shader_source
         });
-        
-        self.pipelines.insert(TypeId::of::<F::Primitive>(), F::create(&self, self.config.format, &module));
+
+        let pipeline = F::create(self, self.config.format, &module);
+
+        self.pipelines.insert(TypeId::of::<F::Primitive>(), pipeline);
         self.shaders.insert(shader_label.to_string(), module);
     }
+
 
     pub fn get_pipeline<P: Primitive + 'static>(&self) -> Option<&wgpu::RenderPipeline> {
         self.pipelines.get(&TypeId::of::<P>())

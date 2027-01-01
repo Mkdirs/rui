@@ -1,5 +1,6 @@
 use rui::{container, length, IntoElement};
-use rui::app::{View, Message, App};
+use rui::app::{App};
+use rui::app::runtime::{Message, Runtime, View};
 use rui::layout::Align;
 use rui::renderer::primitives::base::Base;
 use rui::widgets::widget;
@@ -8,11 +9,11 @@ use rui::widgets::widget;
 struct MyComp;
 
 impl View for MyComp {
-    fn update(&mut self, message: &dyn Message) {
+    fn update(&mut self, app: &mut App, message: &dyn Message) {
         todo!()
     }
 
-    fn view(&self) -> impl IntoElement {
+    fn view(&self, app: &App) -> impl IntoElement {
         container()
             .width(length!(100%))
             .height(length!(50%))
@@ -45,6 +46,6 @@ impl View for MyComp {
 
 fn main() -> anyhow::Result<()> {
     let comp = MyComp::default();
-    App::new(comp)
+    Runtime::new(comp)
         .run()
 }

@@ -3,17 +3,20 @@ use crate::{Element, FromElement};
 use crate::renderer::pipeline::PipelineFactory;
 use crate::renderer::primitives::{Primitive, VertexData};
 use crate::renderer::Renderer;
+use crate::renderer::texture::Texture;
 
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct Vertex {
     position: [f32; 3],
     color: [f32; 4],
+    tex_coords: [f32; 2]
 }
 
 
 #[derive(Debug, Default)]
 pub struct Base {
+    texture: String,
     vertices: [Vertex; 4]
 }
 
@@ -33,6 +36,12 @@ impl VertexData for Vertex {
                     format: wgpu::VertexFormat::Float32x4,
                     offset: 0 + size_of::<[f32; 3]>() as wgpu::BufferAddress,
                     shader_location: 1
+                },
+
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: size_of::<[f32; 3]>() as wgpu::BufferAddress + size_of::<[f32; 4]>() as wgpu::BufferAddress,
+                    shader_location: 2
                 }
             ]
         }
@@ -60,8 +69,12 @@ impl Primitive for Base {
         
         let pipeline = renderer.get_pipeline::<Self>()
             .expect("Could not get pipeline");
+
+        let atlas = renderer.get_texture(&self.texture)
+            .unwrap_or(renderer.get_blank_texture());
         
         render_pass.set_pipeline(pipeline);
+        render_pass.set_bind_group(0, &atlas.bind_group, &[]);
         render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
         render_pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint16);
         render_pass.draw_indexed(0..indices.len() as u32, 0, 0..1);
@@ -78,6 +91,7 @@ impl FromElement for Base {
         let color = element.color();
 
         let pos = (origin.0 + x, origin.1 - y);
+        let uvs = element.background_image().uvs;
 
         // 0    3
         //
@@ -85,25 +99,30 @@ impl FromElement for Base {
         let vertices = [
             Vertex {
                 position: [pos.0, pos.1, 0.0],
-                color
+                color,
+                tex_coords: [uvs.u_min, uvs.v_min]
             },
 
             Vertex {
                 position: [pos.0, pos.1 - height, 0.0],
-                color
+                color,
+                tex_coords: [uvs.u_min, uvs.v_max]
             },
 
             Vertex {
                 position: [pos.0 + width, pos.1 - height, 0.0],
-                color
+                color,
+                tex_coords: [uvs.u_max, uvs.v_max]
             },
 
             Vertex {
                 position: [pos.0 + width, pos.1, 0.0],
-                color
+                color,
+                tex_coords: [uvs.u_max, uvs.v_min]
             }
         ];
         Self {
+            texture: element.background_image().texture.clone(),
             vertices
         }
     }
@@ -114,12 +133,16 @@ pub(crate) struct BasePipeline;
 impl PipelineFactory for BasePipeline {
     type Primitive = Base;
 
-    fn create(renderer: &Renderer, texture_format: TextureFormat, shader: &ShaderModule) -> RenderPipeline {
+    fn create(renderer: &mut Renderer, texture_format: TextureFormat, shader: &ShaderModule) -> RenderPipeline {
+
+        let atlas = renderer.get_default_texture_atlas();
 
         let layout = renderer.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Base Pipeline Layout"),
             immediate_size: 0,
-            bind_group_layouts: &[],
+            bind_group_layouts: &[
+                Some(&atlas.bind_group_layout)
+            ],
         });
 
         let buffer_layout = Vertex::buffer_layout();
